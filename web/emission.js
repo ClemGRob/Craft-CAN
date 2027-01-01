@@ -20,7 +20,11 @@ let pending = null;  // rejeu bloqué par un conflit : { replay, conflicts }
 
 const describe = key => `0x${key.id.toString(16).toUpperCase().padStart(key.extended ? 8 : 3, '0')}`;
 
+// Ce que l'utilisateur voit choisi. Un rejeu préparé pour un autre choix ne doit jamais partir.
+const choice = () => JSON.stringify([currentTrace(), selectedKeys()]);
+
 function render() {
+  if (pending && pending.choice !== choice()) pending = null;
   const armed = channel?.state === 'armed';
   const text = !connected ? 'Liaison coupée'
     : !channel ? 'Aucun canal'
@@ -73,9 +77,10 @@ async function refreshInterfaces() {
   if (list.some(item => item.name === previous)) $('interface').value = previous;
 }
 
-async function start(replay, confirmed) {
+async function start(replay, confirmed, chosen) {
+  if (choice() !== chosen) throw 'Le choix a changé : rien n’a été émis. Relancez le rejeu.';
   const result = await connection.request('start', { replay, confirmed });
-  pending = result.started ? null : { replay, conflicts: result.conflicts };
+  pending = result.started ? null : { replay, conflicts: result.conflicts, choice: chosen };
   if (!pending) return;
   $('conflict-list').replaceChildren(...pending.conflicts.map(key => {
     const item = document.createElement('li');
@@ -96,18 +101,20 @@ $('open-channel').addEventListener('click', () => act(() =>
 for (const state of Object.keys(states))
   $(`state-${state}`).addEventListener('click', () => act(() => connection.request('set_state', { state })));
 $('start-replay').addEventListener('click', () => act(async () => {
+  const chosen = choice();
   const { replay } = await connection.request('load', { trace: currentTrace(), keys: selectedKeys() });
-  await start(replay, []);
+  await start(replay, [], chosen);
 }));
 $('stop-replay').addEventListener('click', () => connection.request('stop').catch(() => {}));
-$('confirm-conflicts').addEventListener('click', () => act(() => start(pending.replay, pending.conflicts)));
+$('confirm-conflicts').addEventListener('click', () => act(() => start(pending.replay, pending.conflicts, pending.choice)));
 $('cancel-conflicts').addEventListener('click', () => { pending = null; render(); });
 $('interface').addEventListener('focus', () => refreshInterfaces().then(render, () => {}));
 document.addEventListener('trace-changed', () => { pending = null; render(); });
 document.addEventListener('change', () => render());
 
 connection.on('open', () => { connected = true; refreshInterfaces().then(render, () => {}); });
-connection.on('closed', () => { connected = false; channel = null; pending = null; render(); });
+for (const event of ['silent', 'closed'])
+  connection.on(event, () => { connected = false; channel = null; pending = null; render(); });
 connection.on('status', message => {
   channel = message.channel;
   if (channel?.state !== 'armed') pending = null;

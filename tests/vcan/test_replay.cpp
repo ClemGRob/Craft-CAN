@@ -378,7 +378,17 @@ void test_interface_down() {
 
 }  // namespace
 
+void test_trace_numbers_are_unique() {
+    Channel first("vcan0", 0, {300ms, 0ms, 200ms});
+    Channel second("vcan1", 0, {300ms, 0ms, 200ms});
+    const auto old = first.load(make_trace(3, 1ms));
+    CHECK(second.load(make_trace(3, 1ms)) != old);
+    arm(second);
+    CHECK_THROWS(second.start(old, {}));
+}
+
 int main() {
+    test_trace_numbers_are_unique();
     test_states();
     test_load_rejects();
     test_content_timing_and_end();

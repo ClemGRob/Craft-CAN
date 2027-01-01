@@ -350,6 +350,7 @@ Session::Session(asio::io_context& io, fs::path data_directory, ChannelOptions c
 }
 
 Session::~Session() {
+    if (channel_) channel_->link_lost();  // avant toute attente
     cancel_upload();
     worker_.join();
 }
@@ -358,6 +359,7 @@ void Session::connected() { ++client_; }
 
 void Session::disconnected() {
     if (channel_) channel_->link_lost();
+    ++load_epoch_;
     ++client_;
     cancel_upload();
 }
@@ -439,6 +441,7 @@ void Session::send_status() {
 bool Session::on_channel_command(std::uint32_t id, const std::string& cmd, const json& request) {
     if (cmd == "emergency_stop") {
         if (channel_) channel_->emergency_stop();
+        ++load_epoch_;
         reply(id, nullptr);
     } else if (cmd == "stop") {
         need_channel().stop();
@@ -451,6 +454,7 @@ bool Session::on_channel_command(std::uint32_t id, const std::string& cmd, const
     } else if (cmd == "open") {
         if (channel_ && channel_->status().state == ChannelState::Armed)
             throw std::logic_error("désarmez le canal avant d'en changer");
+        ++load_epoch_;
         channel_ = nullptr;
         channel_ = std::make_shared<Channel>(request.at("interface").get<std::string>(),
                                              std::uint8_t{0}, channel_options_);
@@ -460,7 +464,7 @@ bool Session::on_channel_command(std::uint32_t id, const std::string& cmd, const
         reply(id, nullptr);
     } else if (cmd == "load") {
         need_channel();
-        run(id, [request, channel = channel_](Analysis& a) -> json {
+        run(id, [this, request, channel = channel_, epoch = load_epoch_.load()](Analysis& a) -> json {
             const auto& origin = a.trace(request).content.frames;
             std::set<MessageKey> keys;
             for (const auto& k : request.at("keys")) keys.insert(key_from(k));
@@ -469,6 +473,7 @@ bool Session::on_channel_command(std::uint32_t id, const std::string& cmd, const
                 return !f.has(Frame::Error) && keys.contains(key_of(f));
             });
             const auto count = frames.size();
+            if (epoch != load_epoch_) throw std::runtime_error("chargement du rejeu annulé");
             return {{"replay", channel->load(std::move(frames))}, {"frames", count}};
         });
     } else if (cmd == "start") {

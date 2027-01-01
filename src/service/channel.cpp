@@ -152,7 +152,8 @@ std::uint32_t Channel::load(std::vector<Frame> trace) {
     trace_.swap(trace);  // l'ancienne trace est libérée après le verrou
     trace_ids_.swap(ids);
     next_ = 0;
-    return ++trace_number_;
+    static std::atomic<std::uint32_t> last_number{0};
+    return trace_number_ = ++last_number;
 }
 
 std::vector<MessageKey> Channel::start(std::uint32_t trace,
@@ -164,6 +165,7 @@ std::vector<MessageKey> Channel::start(std::uint32_t trace,
         throw std::logic_error("la trace à rejouer a changé : préparez-la de nouveau");
     const auto now = monotonic_ns();
     if (now - link_seen_ns_ > ns(options_.link_timeout)) throw std::logic_error("liaison perdue");
+    if (listening_since_ns_ == 0) throw std::logic_error("le bus n'est pas encore lisible");
     const auto missing = ns(options_.conflict_window) - (now - listening_since_ns_);
     if (missing > 0)
         throw std::logic_error("écoute du bus en cours, réessayez dans " +
@@ -223,7 +225,7 @@ void Channel::halt(StopReason reason, bool disarm) {
 void Channel::observation_broken(const std::string& why) {
     halt(StopReason::BusError, true);
     error_ = why;
-    listening_since_ns_ = monotonic_ns();
+    listening_since_ns_ = 0;
 }
 
 void Channel::receive_loop() {
@@ -261,6 +263,7 @@ void Channel::receive_loop() {
             }
             if (complete && failure.empty()) {
                 ++complete_reads_;
+                if (listening_since_ns_ == 0) listening_since_ns_ = monotonic_ns();
                 if (replaying_) wake_.notify_all();
             }
         }

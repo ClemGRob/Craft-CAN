@@ -15,6 +15,7 @@ try {
 
 const file = name => fileURLToPath(new URL(`../data/${name}`, import.meta.url));
 let server, browser, page;
+let mute = false, holdLoad = false, held = null;  // perturbations entre la page et le service
 const errors = [];
 before(async () => {
   server = await startServer();
@@ -23,6 +24,16 @@ before(async () => {
   page.setDefaultTimeout(10_000);
   page.on('pageerror', error => errors.push(String(error)));
   page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+  await page.routeWebSocket('**/ws', socket => {
+    const service = socket.connectToServer();
+    socket.onMessage(message => {
+      if (holdLoad && String(message).includes('"cmd":"load"')) held = () => service.send(message);
+      else service.send(message);
+    });
+    service.onMessage(message => {
+      if (!(mute && String(message).includes('"event":"status"'))) socket.send(message);
+    });
+  });
   await page.goto(`http://localhost:${server.port}/`);
 });
 after(async () => { await browser.close(); await server.stop(); });
@@ -84,6 +95,32 @@ test('armer, rejouer, arrêter avec Échap', async () => {
   await shot('2-rejeu');
   await page.keyboard.press('Escape');
   await text('#replay-status', 'Arrêt d’urgence');
+  await text('#channel-state', 'actif sans émission');
+});
+
+test('changer de choix pendant la préparation n\'émet rien', async () => {
+  await page.click('#state-armed');
+  await text('#channel-state', 'ARMÉ');
+  holdLoad = true;
+  await page.click('#start-replay');
+  while (!held) await page.waitForTimeout(20);
+  await page.getByLabel(/Rejouer 0x0A0102A1/).uncheck();
+  await page.getByLabel(/Rejouer 0x0A0103A1/).check();
+  holdLoad = false;
+  held();
+  await text('#error', 'Le choix a changé');
+  await text('#channel-state', 'ARMÉ');
+  await text('#replay-status', /^\s*0 \/ 501 trames/);
+});
+
+test('sans nouvelles du service, la page lâche la liaison et le rejeu s\'arrête', async () => {
+  await page.getByLabel(/Rejouer 0x0A0102A1/).check();
+  await page.click('#start-replay');
+  await text('#channel-state', 'REJEU EN COURS');
+  mute = true;
+  await text('#channel-state', 'Liaison coupée');
+  mute = false;
+  await text('#replay-status', 'Liaison perdue');
   await text('#channel-state', 'actif sans émission');
 });
 

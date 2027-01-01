@@ -77,7 +77,8 @@ public:
     // Lève std::logic_error si la transition est interdite.
     void set_state(ChannelState state);
 
-    // Reçoit la trace finale, triée par horodatage, et renvoie son numéro.
+    // Reçoit la trace finale, triée par horodatage, et renvoie son numéro, unique
+    // dans tout le programme : un ancien numéro ne désigne jamais la trace d'un autre canal.
     // Lève std::invalid_argument si elle ne peut pas être émise telle quelle.
     std::uint32_t load(std::vector<Frame> trace);
 
@@ -113,7 +114,7 @@ private:
     bool quit_ = false;
     ChannelState state_ = ChannelState::ListenOnly;
     std::int64_t link_seen_ns_ = 0;
-    std::int64_t listening_since_ns_ = 0;
+    std::int64_t listening_since_ns_ = 0;  // 0 : pas de lecture valide depuis un incident
     std::uint64_t complete_reads_ = 0;  // lectures qui ont vidé la socket
     std::uint64_t first_send_read_ = 0;  // aucune émission avant cette lecture
     std::uint64_t lost_ = 0;

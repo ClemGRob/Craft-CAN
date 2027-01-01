@@ -34,7 +34,7 @@ before(async () => {
 });
 after(async () => {
   await Promise.all([mine.close(), other.close()]);
-  await Promise.all(servers.map(s => s.stop()));
+  await servers[1].stop();
 });
 
 test('démarre en écoute seule et exige un armement', async () => {
@@ -103,4 +103,15 @@ test('s\'arrête sans signe de vie, puis sur une liaison fermée', async () => {
   const closed = await status(mine, () => true);
   assert.equal(closed.stop_reason, 'link_lost');
   assert.equal(closed.replaying, false);
+});
+
+test('la fermeture du programme arrête le rejeu', async () => {
+  await arm(mine);
+  const replay = await load(mine, [motion]);
+  assert.ok((await mine.request('start', { replay, confirmed: [] })).started);
+  await status(mine, s => s.sent > 10);
+  await servers[0].stop();
+  const at = (await status(other, () => true)).received;
+  await sleep(300);
+  assert.equal((await status(other, () => true)).received, at);
 });

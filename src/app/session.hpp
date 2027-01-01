@@ -2,6 +2,7 @@
 
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/thread_pool.hpp>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -65,6 +66,9 @@ private:
     Send send_;
     ChannelOptions channel_options_;
     std::shared_ptr<Channel> channel_;
+    // Change à chaque arrêt d'urgence, ouverture de canal ou changement de client : un
+    // chargement demandé avant est alors abandonné.
+    std::atomic<unsigned> load_epoch_{0};
     unsigned client_ = 0;  // change à chaque connexion : une réponse tardive ne va pas au suivant
     std::shared_ptr<Upload> upload_;
     std::shared_ptr<Analysis> analysis_;  // utilisé seulement dans le fil d'analyse

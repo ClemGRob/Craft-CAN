@@ -131,8 +131,11 @@ worker.onmessage = () => {
   if (socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ cmd: 'heartbeat' }));
     if (!silent && performance.now() - lastStatus >= 1000) {
+      // Sans état du service, l'écran serait faux pendant un rejeu. Fermer arrête aussi les
+      // signes de vie : le service désarme le canal, même si la fermeture n'arrive pas.
       silent = true;
       emit('silent');
+      socket.close();
     }
   } else if (!busy && performance.now() >= retryAt) connect();
 };
