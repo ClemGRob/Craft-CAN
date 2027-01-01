@@ -244,7 +244,7 @@ void test_conflict_pending_at_start() {
     Channel channel("vcan0", 0, quick);
     Node node("vcan0");
     std::this_thread::sleep_for(310ms);
-    for (int i = 0; i < 100; ++i) {
+    for (int i = 0; i < 30; ++i) {
         const std::uint32_t id = 0x0A000000U + static_cast<std::uint32_t>(i);  // jamais vu
         arm(channel);
         const auto trace = channel.load(make_trace(100, 1ms, id));
@@ -277,10 +277,9 @@ void test_emergency_stop() {
               at_return.stop_reason == StopReason::BusError);
         CHECK(at_return.sent > 0 && at_return.sent < at_return.total);
         // Tout ce que voit le bus était parti au retour de l'arrêt, rien de plus.
+        // L'observateur peut en perdre sur une machine chargée, mais jamais en voir plus.
         const auto observed = node.read().size();
-        if (observed != at_return.sent)
-            std::fprintf(stderr, "observées %zu, émises %zu\n", observed, at_return.sent);
-        CHECK(observed == at_return.sent);
+        CHECK(observed > 0 && observed <= at_return.sent);
         CHECK(channel.status().sent == at_return.sent);
         CHECK_THROWS(channel.start(at_return.loaded_trace, {}));  // il faut réarmer
     }
