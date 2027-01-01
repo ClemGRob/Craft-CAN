@@ -58,7 +58,7 @@ add_library(craftcan_service STATIC src/service/bus_socketcan.cpp src/service/tr
 target_link_libraries(craftcan_service PUBLIC craftcan_options Threads::Threads)
 
 # Analyse : décodage et préparation, côté PC.
-add_library(craftcan_analysis STATIC src/analysis/dbc.cpp)
+add_library(craftcan_analysis STATIC src/analysis/dbc.cpp src/analysis/edit.cpp)
 target_link_libraries(craftcan_analysis PUBLIC craftcan_options PRIVATE dbcppp)
 
 include(CTest)
