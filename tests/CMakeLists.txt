@@ -18,4 +18,5 @@ function(craftcan_vcan_test name library)
 endfunction()
 
 craftcan_unit_test(test_dbc craftcan_analysis)
+craftcan_unit_test(test_trace_file craftcan_service)
 craftcan_vcan_test(test_capture craftcan_service)
