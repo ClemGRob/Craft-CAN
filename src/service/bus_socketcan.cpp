@@ -6,6 +6,7 @@
 #include <net/if.h>
 #include <net/if_arp.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -118,6 +119,7 @@ struct Bus::Impl {
     std::uint8_t channel;
     std::string name;
     std::int64_t last_t_ns = monotonic_ns();
+    bool is_virtual = false;
 
     Impl(const std::string& interface, std::uint8_t ch)
         : sock(::socket(PF_CAN, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, CAN_RAW), "socket CAN"),
@@ -130,15 +132,20 @@ struct Bus::Impl {
         if (address.can_ifindex == 0) fail("interface " + interface);
 
         enable(sock.fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, "CAN FD");
+        // Nos trames nous reviennent, marquées MSG_CONFIRM : on les distingue de celles des autres.
+        enable(sock.fd, SOL_CAN_RAW, CAN_RAW_RECV_OWN_MSGS, "réception de nos trames");
         enable(sock.fd, SOL_SOCKET, SO_TIMESTAMPNS, "horodatage");
-        // Le noyau limite cette valeur à net.core.rmem_max : l'échec n'est pas bloquant.
+        // Sans CAP_NET_ADMIN, le noyau limite cette valeur à net.core.rmem_max.
         const int buffer = 8 * 1024 * 1024;
-        ::setsockopt(sock.fd, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof buffer);
+        if (::setsockopt(sock.fd, SOL_SOCKET, SO_RCVBUFFORCE, &buffer, sizeof buffer) != 0)
+            ::setsockopt(sock.fd, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof buffer);
         const can_err_mask_t errors = CAN_ERR_MASK;
         if (::setsockopt(sock.fd, SOL_CAN_RAW, CAN_RAW_ERR_FILTER, &errors, sizeof errors) != 0)
             fail("trames d'erreur");
         if (::bind(sock.fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0)
             fail("interface " + interface);
+        for (const auto& i : list_interfaces())
+            if (i.name == interface) is_virtual = i.is_virtual;
     }
 
     // Le noyau horodate avec la date, qui peut sauter. On mesure l'âge de la trame, puis on le
@@ -163,7 +170,8 @@ struct Bus::Impl {
 
         const auto size = ::recvmsg(sock.fd, &message, 0);
         if (size < 0) {
-            if (errno == EAGAIN || errno == EINTR) return false;
+            if (errno == EAGAIN) return false;
+            if (errno == EINTR) return true;
             fail("lecture sur " + name);
         }
         if (size != CAN_MTU && size != CANFD_MTU) return true;
@@ -177,6 +185,7 @@ struct Bus::Impl {
             std::memcpy(&stamp, CMSG_DATA(c), sizeof stamp);
             frame.t_ns = to_monotonic(stamp);
         }
+        if (message.msg_flags & MSG_CONFIRM) frame.flags |= Frame::Tx;
         if (raw.can_id & CAN_ERR_FLAG) {
             frame.flags |= Frame::Error;
             frame.id = raw.can_id & CAN_ERR_MASK;
@@ -203,14 +212,44 @@ Bus::Bus(const std::string& interface, std::uint8_t channel)
     : impl_(std::make_unique<Impl>(interface, channel)) {}
 Bus::~Bus() = default;
 
-void Bus::receive(std::vector<Frame>& out, std::chrono::milliseconds timeout) {
+bool Bus::receive(std::vector<Frame>& out, std::chrono::milliseconds timeout) {
     pollfd p{impl_->sock.fd, POLLIN, 0};
     const int ready = ::poll(&p, 1, static_cast<int>(timeout.count()));
     if (ready < 0 && errno != EINTR) fail("attente sur " + impl_->name);
-    if (ready <= 0) return;
+    if (ready < 0) return false;
     // Borne la durée d'un appel quand le bus émet plus vite que la lecture.
-    for (int i = 0; i < 4096 && impl_->read_one(out); ++i) {
-    }
+    for (int i = 0; i < 4096; ++i)
+        if (!impl_->read_one(out)) return true;
+    return false;
+}
+
+bool Bus::send(const Frame& frame) {
+    canfd_frame raw{};
+    raw.can_id = frame.id;
+    if (frame.has(Frame::Extended)) raw.can_id |= CAN_EFF_FLAG;
+    if (frame.has(Frame::Remote)) raw.can_id |= CAN_RTR_FLAG;
+    raw.len = frame.len;
+    if (frame.has(Frame::Brs)) raw.flags |= CANFD_BRS;
+    if (frame.has(Frame::Esi)) raw.flags |= CANFD_ESI;
+    std::copy_n(frame.data.begin(), frame.len, raw.data);
+    const std::size_t size = frame.has(Frame::Fd) ? CANFD_MTU : CAN_MTU;
+    if (::send(impl_->sock.fd, &raw, size, MSG_DONTWAIT) == static_cast<ssize_t>(size)) return true;
+    if (errno == ENOBUFS || errno == EAGAIN || errno == EINTR) return false;
+    fail("émission sur " + impl_->name);
+}
+
+bool Bus::is_virtual() const { return impl_->is_virtual; }
+
+bool Bus::is_up() const {
+    ifreq request{};
+    impl_->name.copy(request.ifr_name, IFNAMSIZ - 1);
+    return ::ioctl(impl_->sock.fd, SIOCGIFFLAGS, &request) == 0 && (request.ifr_flags & IFF_UP);
+}
+
+bool Bus::supports_fd() const {
+    ifreq request{};
+    impl_->name.copy(request.ifr_name, IFNAMSIZ - 1);
+    return ::ioctl(impl_->sock.fd, SIOCGIFMTU, &request) == 0 && request.ifr_mtu == CANFD_MTU;
 }
 
 std::uint64_t Bus::lost_frames() const {

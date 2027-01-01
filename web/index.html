@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="style.css">
   <script src="vendor/uplot.js" defer></script>
   <script src="app.js" type="module"></script>
+  <script src="emission.js" type="module"></script>
 </head>
 <body>
   <header>
@@ -18,7 +19,10 @@
     <label>Trace (.asc, .log)<input id="trace-file" type="file" accept=".asc,.log"></label>
     <label>DBC (.dbc)<input id="dbc-file" type="file" accept=".dbc"></label>
     <div><progress id="upload-progress" max="100" value="0" aria-label="Progression du transfert"></progress><span id="upload-status" role="status"></span></div>
-    <div id="emission-bar"></div>
+    <div id="emission-bar">
+      <span id="channel-state" role="status">Aucun canal</span>
+      <button id="emergency-stop" title="Raccourci : touche Échap">ARRÊT D’URGENCE</button>
+    </div>
   </header>
   <p id="error" role="alert"></p>
   <main>
@@ -45,7 +49,31 @@
       <label for="variant-name">Nom de la variante</label><input id="variant-name" value="Variante">
       <div class="actions"><button id="verify-rules">Vérifier sur la trace d’origine</button><button id="prepare-variant">Créer la variante</button><button id="force-variant" hidden>Créer quand même</button></div>
       <div id="check-results" role="status"></div>
-      <section id="emission"></section>
+      <section id="emission" aria-label="Rejeu">
+        <h2>Rejeu</h2>
+        <div class="actions">
+          <label>Interface<select id="interface"></select></label>
+          <button id="open-channel">Ouvrir</button>
+        </div>
+        <div class="actions" role="group" aria-label="État du canal">
+          <button id="state-listen">Écoute seule</button>
+          <button id="state-active">Actif sans émission</button>
+          <button id="state-armed">Armer</button>
+        </div>
+        <p id="replay-selection"></p>
+        <div class="actions">
+          <button id="start-replay">Rejouer</button>
+          <button id="stop-replay">Arrêter</button>
+        </div>
+        <div id="conflicts" role="alert" hidden>
+          <p>Ces ID sont déjà émis sur le bus. Les rejouer ferait deux émetteurs pour un même ID :</p>
+          <ul id="conflict-list"></ul>
+          <button id="confirm-conflicts">Rejouer quand même</button>
+          <button id="cancel-conflicts">Annuler</button>
+        </div>
+        <progress id="replay-progress" max="1" value="0" aria-label="Progression du rejeu"></progress>
+        <p id="replay-status" role="status"></p>
+      </section>
     </aside>
   </main>
 </body>

@@ -30,6 +30,10 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libboost-dev
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
+      - name: Navigateur de test
+        if: runner.arch == 'X64'
+        run: npm ci && npx playwright-core install --with-deps chromium-headless-shell
+        working-directory: tests/web
       - name: Module vcan (facultatif)
         run: |
           sudo modprobe vcan 2>/dev/null ||

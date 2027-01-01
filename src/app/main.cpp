@@ -48,7 +48,7 @@ int main(int argc, char** argv) {
     try {
         boost::asio::io_context io;
         std::optional<craftcan::Server> server;
-        craftcan::Session session(io, data, [&](std::string message, bool binary) {
+        craftcan::Session session(io, data, {.link_timeout = link_timeout}, [&](std::string message, bool binary) {
             binary ? server->send_binary(std::move(message)) : server->send_text(std::move(message));
         });
         server.emplace(io, port, link_timeout,
@@ -60,7 +60,7 @@ int main(int argc, char** argv) {
 
         boost::asio::steady_timer timer(io);
         std::function<void()> tick = [&] {
-            server->send_text(R"({"event":"status"})");
+            session.send_status();
             timer.expires_after(200ms);
             timer.async_wait([&](auto error) {
                 if (!error) tick();

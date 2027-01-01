@@ -5,7 +5,9 @@
 #include <boost/asio/post.hpp>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <nlohmann/json.hpp>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -82,6 +84,35 @@ json signal_json(const Signal& s) {
     return {{"name", s.name},       {"unit", s.unit},       {"comment", s.comment},
             {"minimum", s.minimum}, {"maximum", s.maximum}, {"bits", s.bit_size},
             {"names", names}};
+}
+
+const char* name_of(ChannelState state) {
+    switch (state) {
+        case ChannelState::ListenOnly: return "listen";
+        case ChannelState::Active: return "active";
+        case ChannelState::Armed: return "armed";
+    }
+    return "";
+}
+
+ChannelState state_from(const std::string& name) {
+    for (const auto s : {ChannelState::ListenOnly, ChannelState::Active, ChannelState::Armed})
+        if (name == name_of(s)) return s;
+    throw std::invalid_argument("état de canal inconnu : " + name);
+}
+
+const char* name_of(StopReason reason) {
+    switch (reason) {
+        case StopReason::None: return "none";
+        case StopReason::EndOfTrace: return "end_of_trace";
+        case StopReason::User: return "user";
+        case StopReason::EmergencyStop: return "emergency_stop";
+        case StopReason::LinkLost: return "link_lost";
+        case StopReason::Conflict: return "conflict";
+        case StopReason::TooLate: return "too_late";
+        case StopReason::BusError: return "bus_error";
+    }
+    return "";
 }
 
 // Nom de fichier sans chemin ni caractère spécial, tel qu'il sera sur le disque.
@@ -309,12 +340,17 @@ json Session::Analysis::prepare(const json& request) {
     return {{"trace", add(std::move(variant))}, {"checks", checks}};
 }
 
-Session::Session(asio::io_context& io, fs::path data_directory, Send send)
-    : io_(io), send_(std::move(send)), analysis_(std::make_shared<Analysis>()) {
+Session::Session(asio::io_context& io, fs::path data_directory, ChannelOptions channel_options,
+                 Send send)
+    : io_(io),
+      send_(std::move(send)),
+      channel_options_(channel_options),
+      analysis_(std::make_shared<Analysis>()) {
     analysis_->directory = std::move(data_directory) / "traces";
 }
 
 Session::~Session() {
+    if (channel_) channel_->link_lost();  // avant toute attente
     cancel_upload();
     worker_.join();
 }
@@ -322,6 +358,8 @@ Session::~Session() {
 void Session::connected() { ++client_; }
 
 void Session::disconnected() {
+    if (channel_) channel_->link_lost();
+    ++load_epoch_;
     ++client_;
     cancel_upload();
 }
@@ -371,7 +409,88 @@ void Session::run(std::uint32_t id, std::function<json(Analysis&)> work) {
     });
 }
 
+Channel& Session::need_channel() const {
+    if (!channel_) throw std::logic_error("ouvrez d'abord un canal");
+    return *channel_;
+}
+
+void Session::send_status() {
+    json channel;
+    if (channel_) {
+        // La capture n'est pas encore conservée : on vide la file pour borner la mémoire.
+        (void)channel_->take_captured();
+        const auto s = channel_->status();
+        channel = {{"interface", s.interface},
+                   {"virtual", s.is_virtual},
+                   {"state", name_of(s.state)},
+                   {"replaying", s.replaying},
+                   {"stop_reason", name_of(s.stop_reason)},
+                   {"error", s.error},
+                   {"replay", s.loaded_trace},
+                   {"sent", s.sent},
+                   {"total", s.total},
+                   {"max_late_ms", static_cast<double>(s.max_late_ns) / 1e6},
+                   {"received", s.received},
+                   {"lost", s.lost}};
+    }
+    send_(json{{"event", "status"}, {"channel", channel}}.dump(-1, ' ', false,
+                                                              json::error_handler_t::replace),
+          false);
+}
+
+bool Session::on_channel_command(std::uint32_t id, const std::string& cmd, const json& request) {
+    if (cmd == "emergency_stop") {
+        if (channel_) channel_->emergency_stop();
+        ++load_epoch_;
+        reply(id, nullptr);
+    } else if (cmd == "stop") {
+        need_channel().stop();
+        reply(id, nullptr);
+    } else if (cmd == "interfaces") {
+        json list = json::array();
+        for (const auto& i : list_interfaces())
+            list.push_back({{"name", i.name}, {"virtual", i.is_virtual}, {"up", i.is_up}});
+        reply(id, list);
+    } else if (cmd == "open") {
+        if (channel_ && channel_->status().state == ChannelState::Armed)
+            throw std::logic_error("désarmez le canal avant d'en changer");
+        ++load_epoch_;
+        channel_ = nullptr;
+        channel_ = std::make_shared<Channel>(request.at("interface").get<std::string>(),
+                                             std::uint8_t{0}, channel_options_);
+        reply(id, nullptr);
+    } else if (cmd == "set_state") {
+        need_channel().set_state(state_from(request.at("state").get<std::string>()));
+        reply(id, nullptr);
+    } else if (cmd == "load") {
+        need_channel();
+        run(id, [this, request, channel = channel_, epoch = load_epoch_.load()](Analysis& a) -> json {
+            const auto& origin = a.trace(request).content.frames;
+            std::set<MessageKey> keys;
+            for (const auto& k : request.at("keys")) keys.insert(key_from(k));
+            std::vector<Frame> frames;
+            std::ranges::copy_if(origin, std::back_inserter(frames), [&](const Frame& f) {
+                return !f.has(Frame::Error) && keys.contains(key_of(f));
+            });
+            const auto count = frames.size();
+            if (epoch != load_epoch_) throw std::runtime_error("chargement du rejeu annulé");
+            return {{"replay", channel->load(std::move(frames))}, {"frames", count}};
+        });
+    } else if (cmd == "start") {
+        std::set<MessageKey> confirmed;
+        for (const auto& k : request.at("confirmed")) confirmed.insert(key_from(k));
+        json conflicts = json::array();
+        for (const auto& k : need_channel().start(request.at("replay").get<std::uint32_t>(), confirmed))
+            conflicts.push_back(to_json(k));
+        reply(id, {{"started", conflicts.empty()}, {"conflicts", conflicts}});
+    } else {
+        return false;
+    }
+    return true;
+}
+
 void Session::on_text(std::string_view message) {
+    if (channel_) channel_->link_alive();
     const auto request = json::parse(message, nullptr, false);
     if (!request.is_object() || !request.contains("cmd") || !request["cmd"].is_string()) return;
     const auto& cmd = request["cmd"].get_ref<const std::string&>();
@@ -379,15 +498,15 @@ void Session::on_text(std::string_view message) {
     if (!request.contains("id") || !request["id"].is_number_unsigned()) return;
     const auto id = request["id"].get<std::uint32_t>();
 
-    if (cmd == "upload") {
-        try {
-            begin_upload(id, request);
-        } catch (const json::exception&) {
-            fail(id, "commande mal formée");
-        } catch (const std::exception& e) {
-            fail(id, e.what());
-        }
-    } else if (cmd == "state") {
+    try {
+        if (on_channel_command(id, cmd, request)) return;
+        if (cmd == "upload") return begin_upload(id, request);
+    } catch (const json::exception&) {
+        return fail(id, "commande mal formée");
+    } catch (const std::exception& e) {
+        return fail(id, e.what());
+    }
+    if (cmd == "state") {
         run(id, [](Analysis& a) { return a.state(); });
     } else if (cmd == "messages") {
         run(id, [request](Analysis& a) { return a.messages(request); });
@@ -433,6 +552,7 @@ void Session::begin_upload(std::uint32_t id, const json& request) {
 }
 
 void Session::on_binary(std::string_view chunk) {
+    if (channel_) channel_->link_alive();
     const auto upload = upload_;
     if (!upload) return;
     if (upload->writing || chunk.empty() || chunk.size() > upload->size - upload->received) {

@@ -53,3 +53,31 @@ Une règle s'écrit :
 ### Réponse binaire de `series`
 
 Petit-boutiste : `id` de la commande (uint32), nombre de points `n` (uint32), `n` temps en secondes depuis la première trame (float64), puis `n` valeurs (float64). S'il y a plus de `points` valeurs, le service garde le minimum et le maximum de chaque intervalle. Une erreur arrive sous forme de réponse JSON.
+
+## Commandes de canal
+
+Le service les traite tout de suite, même pendant un calcul long.
+
+| Commande | Paramètres | Résultat |
+| --- | --- | --- |
+| `interfaces` | aucun | `[{"name", "virtual", "up"}]` |
+| `open` | `interface` | `null`. Le canal démarre en écoute seule. |
+| `set_state` | `state` : `listen`, `active` ou `armed` | `null`. On passe de `listen` à `active`, puis à `armed`. |
+| `load` | `trace`, `keys` : messages à rejouer | `{"replay": numéro, "frames": nombre}` |
+| `start` | `replay`, `confirmed` : clés en conflit acceptées | `{"started": booléen, "conflicts": [clé]}` |
+| `stop` | aucun | `null`. Le canal reste armé. |
+| `emergency_stop` | aucun | `null`. Aucune trame ne part après la réponse, et le canal est désarmé. |
+
+`start` est refusé si le canal n'est pas armé, ou s'il écoute le bus depuis moins de 5 s. Si `conflicts` n'est pas vide, rien n'a démarré. Le client demande alors confirmation, puis renvoie ces clés dans `confirmed`.
+
+L'événement `status` contient `channel`, qui vaut `null` sans canal ouvert :
+
+```json
+{
+  "interface": "vcan0", "virtual": true, "state": "armed", "replaying": true,
+  "stop_reason": "none", "error": "", "replay": 1, "sent": 120, "total": 500,
+  "max_late_ms": 0.08, "received": 120, "lost": 0
+}
+```
+
+`stop_reason` vaut `none`, `end_of_trace`, `user`, `emergency_stop`, `link_lost`, `conflict`, `too_late` ou `bus_error`. Le canal est désarmé dans tous les cas, sauf après `end_of_trace` et la commande `stop`.
