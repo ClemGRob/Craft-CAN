@@ -26,7 +26,7 @@ enum class StopReason {
     LinkLost,
     Conflict,  // un ID rejoué a été émis par quelqu'un d'autre pendant le rejeu
     TooLate,   // le bus n'accepte plus les trames, ou la machine ne suit pas
-    BusError,
+    BusError,  // interface coupée, erreur d'émission, ou trames reçues perdues
 };
 
 struct ChannelOptions {
@@ -37,7 +37,7 @@ struct ChannelOptions {
     // le rejeu dès qu'il apparaît.
     std::chrono::milliseconds conflict_window{5000};
     // Au-delà de ce retard, on s'arrête au lieu d'émettre une rafale de trames périmées.
-    std::chrono::milliseconds max_late{200};
+    std::chrono::milliseconds max_late{100};
 };
 
 struct ChannelStatus {
@@ -50,7 +50,7 @@ struct ChannelStatus {
     std::uint32_t loaded_trace = 0;             // 0 : aucune
     std::size_t sent = 0;
     std::size_t total = 0;
-    std::int64_t replay_start_ns = 0;
+    std::int64_t replay_start_ns = 0;  // 0 tant que la première trame n'est pas due
     std::int64_t max_late_ns = 0;
     std::uint64_t received = 0;
     std::uint64_t lost = 0;
@@ -82,7 +82,8 @@ public:
     std::uint32_t load(std::vector<Frame> trace);
 
     // Démarre le rejeu, ou renvoie les ID en conflit qui ne figurent pas dans `confirmed`.
-    // Une liste vide veut dire que le rejeu a démarré. Lève std::logic_error si le canal
+    // Une liste vide veut dire que le rejeu a démarré. La première trame part une fois traité
+    // tout ce qui était déjà reçu, au plus 100 ms plus tard. Lève std::logic_error si le canal
     // n'est pas armé, si le numéro n'est pas celui de la trace chargée, ou s'il faut encore écouter.
     std::vector<MessageKey> start(std::uint32_t trace, const std::set<MessageKey>& confirmed);
 
@@ -97,6 +98,7 @@ private:
     void receive_loop();
     void replay_loop();
     void send_next(std::unique_lock<std::mutex>& lock, std::int64_t now);
+    void observation_broken(const std::string& why);  // mutex_ tenu
     void halt(StopReason reason, bool disarm);  // mutex_ tenu
     std::set<MessageKey> active_ids_locked() const;
 
@@ -112,6 +114,9 @@ private:
     ChannelState state_ = ChannelState::ListenOnly;
     std::int64_t link_seen_ns_ = 0;
     std::int64_t listening_since_ns_ = 0;
+    std::uint64_t complete_reads_ = 0;  // lectures qui ont vidé la socket
+    std::uint64_t first_send_read_ = 0;  // aucune émission avant cette lecture
+    std::uint64_t lost_ = 0;
     std::map<MessageKey, std::int64_t> last_seen_;
     std::vector<Frame> captured_;
     std::uint64_t received_ = 0;

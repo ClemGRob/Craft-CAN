@@ -54,6 +54,29 @@ int main() {
     CHECK(frame.data[2] == 0xFF && frame.data[3] == 0x9C);
     CHECK(near(ambient.physical(frame), -10));
 
+    // Intel signé négatif.
+    const auto& motor = *environment.find("MotorTemperature");
+    frame.data = {0x38, 0xFF};
+    CHECK(near(motor.physical(frame), -20));
+    motor.set_physical(frame, -0.1);
+    CHECK(frame.data[0] == 0xFF && frame.data[1] == 0xFF);
+
+    // 64 bits, jusqu'au dernier octet d'une trame CAN FD, dans les deux ordres.
+    const auto wide = Dbc::parse(
+        "VERSION \"\"\n\nNS_ :\n\nBS_:\n\nBU_: X\n\nBO_ 1 A: 64 X\n"
+        " SG_ I : 448|64@1- (1,0) [0|0] \"\" X\n SG_ M : 455|64@0- (1,0) [0|0] \"\" X\n"
+        " SG_ C : 444|64@1+ (1,0) [0|0] \"\" X\n");
+    CHECK(wide.warnings().empty());
+    Frame fd;
+    fd.len = 64;
+    fd.data[56] = 0x02;
+    fd.data[63] = 0x80;
+    const auto& signals = wide.messages().at(0).signals;
+    CHECK(signals.at(0).raw(fd) == 0x8000'0000'0000'0002ULL);
+    CHECK(signals.at(1).raw(fd) == 0x0200'0000'0000'0080ULL);
+    CHECK(signals.at(2).raw(fd) == 0x20);  // à cheval sur 9 octets
+    CHECK(signals.at(0).physical(fd) < -9.2e18);
+
     // Aller-retour de tous les signaux, aux deux extrêmes.
     for (const auto& m : dbc.messages())
         for (const auto& s : m.signals)
@@ -86,6 +109,10 @@ int main() {
     CHECK_THROWS(Dbc::parse(""));
     CHECK_THROWS(Dbc::parse(text.substr(0, 2500)));
     CHECK_THROWS(Dbc::parse(with_signal("0|200@1+")));
+    CHECK_THROWS(Dbc::parse(with_signal(std::string(500, ' ') + "0|200@1+")));
+    CHECK_THROWS(Dbc::parse(with_signal("0 |\n 200 @1+")));
+    CHECK_THROWS(Dbc::parse(with_signal("0|200/* ] */@1+")));
+    CHECK_THROWS(Dbc::parse(with_signal("0|/* ] */200@1+")));
     CHECK_THROWS(Dbc::parse(with_signal("0|0@1+")));
     CHECK_THROWS(Dbc::parse(with_signal("99999999999999999999|8@1+")));
     for (const auto* layout : {"8|16@1+", "7|17@0+", "60|8@1-"}) {

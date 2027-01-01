@@ -69,6 +69,22 @@ int main() {
         CHECK(frames[0].t_ns <= frames[1].t_ns + 1'000'000);
     }
 
+    // L'heure est celle de l'arrivée, pas celle de la lecture. Le noyau active l'horodatage
+    // en différé après l'ouverture de la socket, d'où plusieurs essais.
+    bool kernel_time = false;
+    for (int attempt = 0; attempt < 10 && !kernel_time; ++attempt) {
+        frames.clear();
+        CHECK(::write(sender, &classic, sizeof classic) == sizeof classic);
+        ::usleep(60'000);
+        CHECK(::write(sender, &classic, sizeof classic) == sizeof classic);
+        ::usleep(60'000);
+        bus.receive(frames, 100ms);
+        CHECK(frames.size() == 2);
+        kernel_time = frames.size() == 2 && frames[1].t_ns - frames[0].t_ns > 55'000'000 &&
+                      monotonic_ns() - frames[1].t_ns > 55'000'000;
+    }
+    CHECK(kernel_time);
+
     frames.clear();
     bus.receive(frames, 0ms);
     CHECK(frames.empty());
@@ -81,9 +97,7 @@ int main() {
         bus.receive(frames, 50ms);
         if (frames.size() == count) break;
     }
-    CHECK(::write(sender, &classic, sizeof classic) == sizeof classic);  // porte le compteur à jour
-    bus.receive(frames, 100ms);
-    CHECK(frames.size() + bus.lost_frames() == 200'001);
+    CHECK(frames.size() + bus.lost_frames() == 200'000);
     CHECK(bus.lost_frames() > 0);
 
     ::close(sender);

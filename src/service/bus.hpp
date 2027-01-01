@@ -30,13 +30,15 @@ public:
     Bus& operator=(const Bus&) = delete;
 
     // Attend une trame au plus `timeout`, puis ajoute à `out` toutes celles disponibles.
-    void receive(std::vector<Frame>& out, std::chrono::milliseconds timeout);
+    // Renvoie false s'il en reste peut-être.
+    bool receive(std::vector<Frame>& out, std::chrono::milliseconds timeout);
 
     // Émet sans attendre. Renvoie false si la file d'émission est pleine : rien n'est parti.
     // Lève std::system_error pour toute autre erreur. Seul Channel doit appeler cette fonction.
     bool send(const Frame& frame);
 
     bool is_virtual() const;
+    bool is_up() const;
     bool supports_fd() const;
 
     // Trames perdues par le noyau parce que le programme lisait trop lentement.

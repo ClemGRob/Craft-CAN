@@ -14,6 +14,7 @@ namespace {
 
 using namespace std::chrono_literals;
 
+constexpr std::int64_t max_timestamp_ns = std::int64_t{1} << 62;  // 146 ans
 constexpr std::size_t max_pending = 1'000'000;
 
 std::int64_t ns(std::chrono::nanoseconds d) { return d.count(); }
@@ -126,8 +127,14 @@ std::uint32_t Channel::load(std::vector<Frame> trace) {
     if (trace.empty()) throw std::invalid_argument("la trace à rejouer est vide");
     const bool fd_allowed = bus_.supports_fd();
     std::set<MessageKey> ids;
-    std::int64_t previous = trace.front().t_ns;
+    const auto origin = trace.front().t_ns;
+    const auto source_channel = trace.front().channel;
+    if (origin < 0 || trace.back().t_ns > max_timestamp_ns)
+        throw std::invalid_argument("la trace contient un horodatage invalide");
+    std::int64_t previous = origin;
     for (auto& f : trace) {
+        if (f.channel != source_channel)
+            throw std::invalid_argument("choisissez les messages d'un seul canal à la fois");
         if (f.t_ns < previous) throw std::invalid_argument("la trace n'est pas triée");
         previous = f.t_ns;
         if (f.has(Frame::Error))
@@ -137,6 +144,7 @@ std::uint32_t Channel::load(std::vector<Frame> trace) {
         if (f.has(Frame::Fd) && !fd_allowed)
             throw std::invalid_argument(interface_ + " n'accepte pas les trames CAN FD");
         f.channel = index_;
+        f.t_ns -= origin;
         ids.insert(key_of(f));
     }
     const Guard lock(*this);
@@ -170,7 +178,10 @@ std::vector<MessageKey> Channel::start(std::uint32_t trace,
     max_late_ns_ = 0;
     stop_reason_ = StopReason::None;
     error_.clear();
-    start_ns_ = now;
+    start_ns_ = 0;  // fixé au départ réel
+    // Une trame d'un autre nœud attend peut-être encore dans la socket, ou dans une lecture en
+    // cours. La deuxième lecture à venir commence forcément après cet instant et la verra.
+    first_send_read_ = complete_reads_ + 2;
     replaying_ = true;
     wake_.notify_all();
     return {};
@@ -208,13 +219,22 @@ void Channel::halt(StopReason reason, bool disarm) {
     wake_.notify_all();
 }
 
+// On a pu manquer les trames d'un autre nœud : arrêt, et l'écoute repart de zéro.
+void Channel::observation_broken(const std::string& why) {
+    halt(StopReason::BusError, true);
+    error_ = why;
+    listening_since_ns_ = monotonic_ns();
+}
+
 void Channel::receive_loop() {
     std::vector<Frame> batch;
     for (;;) {
         batch.clear();
+        bool complete = false;
         std::string failure;
         try {
-            bus_.receive(batch, 50ms);
+            complete = bus_.receive(batch, 50ms);
+            if (!bus_.is_up()) failure = "l'interface " + interface_ + " est coupée";
         } catch (const std::system_error& e) {
             failure = e.what();
         }
@@ -234,14 +254,17 @@ void Channel::receive_loop() {
                 captured_.insert(captured_.end(), batch.begin(), batch.end());
             else
                 dropped_ += batch.size();
-            if (!failure.empty()) {
-                // Pendant une coupure on n'entend plus les autres : l'écoute repart de zéro.
-                halt(StopReason::BusError, true);
-                error_ = failure;
-                listening_since_ns_ = monotonic_ns();
+            if (!failure.empty()) observation_broken(failure);
+            if (const auto lost = bus_.lost_frames(); lost != lost_) {
+                lost_ = lost;
+                observation_broken("trames reçues perdues : la machine ne suit pas");
+            }
+            if (complete && failure.empty()) {
+                ++complete_reads_;
+                if (replaying_) wake_.notify_all();
             }
         }
-        if (!failure.empty()) std::this_thread::sleep_for(100ms);
+        if (!failure.empty()) std::this_thread::sleep_for(50ms);
     }
 }
 
@@ -268,9 +291,13 @@ void Channel::replay_loop() {
             halt(StopReason::LinkLost, true);
         } else if (!replaying_) {
             wake_.wait_until(lock, at(link_deadline + 1));
+        } else if (complete_reads_ < first_send_read_) {
+            wake_.wait_until(lock, at(link_deadline + 1));
+        } else if (start_ns_ == 0) {
+            start_ns_ = now;
         } else if (next_ == trace_.size()) {
             halt(StopReason::EndOfTrace, false);
-        } else if (const auto due = start_ns_ + (trace_[next_].t_ns - trace_.front().t_ns);
+        } else if (const auto due = start_ns_ + trace_[next_].t_ns;
                    due > now) {
             wake_.wait_until(lock, at(std::min(due, link_deadline + 1)));
         } else if (now - due > ns(options_.max_late)) {

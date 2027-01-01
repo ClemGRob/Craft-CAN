@@ -3,10 +3,21 @@ project(craft-can VERSION 0.1.0 LANGUAGES CXX)
 
 option(CRAFTCAN_SANITIZE "Compiler avec ASan et UBSan" OFF)
 option(CRAFTCAN_WERROR "Traiter les avertissements comme des erreurs" OFF)
+option(CRAFTCAN_FUZZ "Construire le fuzzer de traces avec Clang" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+if(CRAFTCAN_FUZZ)
+  if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "CRAFTCAN_FUZZ nécessite Clang")
+  endif()
+  add_executable(fuzz_trace_file tests/fuzz/fuzz_trace_file.cpp src/service/trace_file.cpp)
+  target_include_directories(fuzz_trace_file PRIVATE src)
+  target_compile_options(fuzz_trace_file PRIVATE -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all)
+  target_link_options(fuzz_trace_file PRIVATE -fsanitize=fuzzer,address,undefined)
+  return()
+endif()
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE RelWithDebInfo)
 endif()
@@ -43,11 +54,12 @@ target_compile_options(craftcan_options INTERFACE -Wall -Wextra -Wpedantic -Wsha
 target_include_directories(craftcan_options INTERFACE src)
 
 # Service : accès au bus. Il ne dépend pas de l'analyse et ne connaît donc aucun signal.
-add_library(craftcan_service STATIC src/service/bus_socketcan.cpp src/service/channel.cpp)
+add_library(craftcan_service STATIC src/service/bus_socketcan.cpp src/service/channel.cpp
+  src/service/trace_file.cpp)
 target_link_libraries(craftcan_service PUBLIC craftcan_options Threads::Threads)
 
 # Analyse : décodage et préparation, côté PC.
-add_library(craftcan_analysis STATIC src/analysis/dbc.cpp)
+add_library(craftcan_analysis STATIC src/analysis/dbc.cpp src/analysis/edit.cpp)
 target_link_libraries(craftcan_analysis PUBLIC craftcan_options PRIVATE dbcppp)
 
 include(CTest)

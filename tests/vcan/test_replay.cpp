@@ -10,6 +10,7 @@
 
 #include <cstdlib>
 #include <functional>
+#include <utility>
 
 #include "check.hpp"
 #include "service/channel.hpp"
@@ -21,20 +22,23 @@ namespace {
 
 constexpr ChannelOptions quick{300ms, 300ms, 200ms};
 
-// Un autre nœud du bus.
+// Un autre nœud du bus. Il lit en continu : sa socket ne déborde pas pendant une rafale.
 class Node {
 public:
     explicit Node(const char* name) : fd_(::socket(PF_CAN, SOCK_RAW | SOCK_NONBLOCK, CAN_RAW)) {
         const int on = 1;
-        const int buffer = 8 * 1024 * 1024;
         ::setsockopt(fd_, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, &on, sizeof on);
-        ::setsockopt(fd_, SOL_SOCKET, SO_RCVBUFFORCE, &buffer, sizeof buffer);
         sockaddr_can address{};
         address.can_family = AF_CAN;
         address.can_ifindex = static_cast<int>(::if_nametoindex(name));
         CHECK(::bind(fd_, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0);
+        reader_ = std::thread([this] { loop(); });
     }
-    ~Node() { ::close(fd_); }
+    ~Node() {
+        quit_ = true;
+        reader_.join();
+        ::close(fd_);
+    }
     Node(const Node&) = delete;
     Node& operator=(const Node&) = delete;
 
@@ -44,20 +48,36 @@ public:
         f.can_dlc = 1;
         CHECK(::write(fd_, &f, sizeof f) == sizeof f);
     }
-    // Trames reçues jusqu'à un silence de `quiet`.
-    std::vector<canfd_frame> read(std::chrono::milliseconds quiet = 0ms) const {
-        std::vector<canfd_frame> frames;
-        pollfd p{fd_, POLLIN, 0};
-        while (::poll(&p, 1, static_cast<int>(quiet.count())) > 0) {
-            canfd_frame f{};
-            if (::read(fd_, &f, sizeof f) <= 0) break;
-            frames.push_back(f);
+    // Trames reçues depuis le dernier appel, après un silence d'au moins `quiet`.
+    std::vector<canfd_frame> read(std::chrono::milliseconds quiet = 5ms) {
+        for (std::uint64_t before = ~0ULL; before != count_;) {
+            before = count_;
+            std::this_thread::sleep_for(quiet);
         }
-        return frames;
+        const std::lock_guard lock(mutex_);
+        return std::exchange(frames_, {});
     }
 
 private:
+    void loop() {
+        pollfd p{fd_, POLLIN, 0};
+        while (!quit_) {
+            if (::poll(&p, 1, 10) <= 0) continue;
+            canfd_frame f{};
+            while (::read(fd_, &f, sizeof f) > 0) {
+                const std::lock_guard lock(mutex_);
+                frames_.push_back(f);
+                ++count_;
+            }
+        }
+    }
+
     int fd_;
+    std::atomic<bool> quit_{false};
+    std::atomic<std::uint64_t> count_{0};
+    std::mutex mutex_;
+    std::vector<canfd_frame> frames_;
+    std::thread reader_;
 };
 
 std::vector<Frame> make_trace(std::size_t count, std::chrono::microseconds period,
@@ -103,7 +123,7 @@ std::vector<MessageKey> start(Channel& channel, std::vector<Frame> trace,
 
 void test_states() {
     Channel channel("vcan0", 0, quick);
-    const Node node("vcan0");
+    Node node("vcan0");
     CHECK(channel.status().state == ChannelState::ListenOnly);
     CHECK(channel.status().is_virtual);
     CHECK_THROWS((channel.set_state(ChannelState::Armed), 0));  // pas de saut
@@ -133,6 +153,9 @@ void test_load_rejects() {
     };
     refuse([](auto& t) { t.clear(); });
     refuse([](auto& t) { t[1].t_ns = 0; });
+    refuse([](auto& t) { t[0].t_ns = INT64_MIN; });
+    refuse([](auto& t) { t[2].t_ns = INT64_MAX; });
+    refuse([](auto& t) { t[1].channel = 1; });  // deux canaux mélangés
     refuse([](auto& t) { t[1].len = 9; });
     refuse([](auto& t) { t[1].id = 0x2000'0000; });
     refuse([](auto& t) { t[1].flags = 0; });  // ID trop grand pour 11 bits
@@ -142,7 +165,7 @@ void test_load_rejects() {
 
 void test_content_timing_and_end() {
     Channel channel("vcan0", 2, quick);
-    const Node node("vcan0");
+    Node node("vcan0");
     std::this_thread::sleep_for(310ms);
     auto trace = make_trace(200, 1ms);
     trace[5].id = 0x321;
@@ -158,7 +181,7 @@ void test_content_timing_and_end() {
     CHECK(status.stop_reason == StopReason::EndOfTrace);
     CHECK(status.state == ChannelState::Armed);  // fin normale
     CHECK(status.sent == 200);
-    CHECK(status.max_late_ns < 50'000'000);
+    CHECK(status.max_late_ns < 20'000'000);
 
     const auto seen = node.read();
     CHECK(seen.size() == 200);
@@ -173,7 +196,7 @@ void test_content_timing_and_end() {
     for (const auto& f : captured) CHECK(f.has(Frame::Tx) && f.channel == 2);
     if (captured.size() == 200) {
         const auto span = captured.back().t_ns - captured.front().t_ns;
-        CHECK(std::abs(span - 199'000'000) < 50'000'000);
+        CHECK(std::abs(span - 199'000'000) < 20'000'000);
     }
     CHECK(channel.active_ids().empty());
     CHECK(start(channel, trace).empty());  // pas de faux conflit avec nous-mêmes
@@ -181,7 +204,7 @@ void test_content_timing_and_end() {
 
 void test_conflict() {
     Channel channel("vcan0", 0, quick);
-    const Node node("vcan0");
+    Node node("vcan0");
     std::this_thread::sleep_for(310ms);
     const MessageKey sensor{0, true, 0x0A0102A1};
     const auto trace = make_trace(2000, 1ms);
@@ -216,24 +239,57 @@ void test_conflict() {
     CHECK(channel.status().state == ChannelState::Active);
 }
 
-void test_emergency_stop() {
+// Trames déjà reçues mais pas encore traitées au moment de start().
+void test_conflict_pending_at_start() {
     Channel channel("vcan0", 0, quick);
-    const Node node("vcan0");
+    Node node("vcan0");
     std::this_thread::sleep_for(310ms);
+    for (int i = 0; i < 100; ++i) {
+        const std::uint32_t id = 0x0A000000U + static_cast<std::uint32_t>(i);  // jamais vu
+        arm(channel);
+        const auto trace = channel.load(make_trace(100, 1ms, id));
+        (void)node.read();
+        node.send(id);
+        if (channel.start(trace, {}).empty()) {
+            CHECK(wait_for(channel, stopped, 200ms));
+            CHECK(channel.status().stop_reason == StopReason::Conflict);
+            CHECK(channel.status().sent == 0);
+        }
+        CHECK(node.read().empty());  // rien n'est parti
+    }
+}
+
+void test_emergency_stop() {
+    Channel channel("vcan0", 0, {300ms, 0ms, 200ms});
+    Node node("vcan0");
     // Trames toutes dues en même temps : le pire cas pour un arrêt.
     for (int i = 0; i < 40; ++i) {
         arm(channel);
+        (void)node.read();
         CHECK(start(channel, make_trace(200'000, 0us)).empty());
-        std::this_thread::sleep_for(std::chrono::microseconds(100 * i));
+        CHECK(wait_for(channel, [](auto& s) { return s.sent > 0 || !s.replaying; }));
+        std::this_thread::sleep_for(std::chrono::microseconds(50 * i));
         channel.emergency_stop();
-        const auto status = channel.status();
-        (void)node.read();  // ce qui est parti avant le retour de emergency_stop
-        CHECK(!status.replaying && status.state == ChannelState::Active);
-        CHECK(status.stop_reason == StopReason::EmergencyStop);
-        CHECK(status.sent < status.total);
-        CHECK(node.read(5ms).empty());
-        CHECK_THROWS(channel.start(status.loaded_trace, {}));  // il faut réarmer
+        const auto at_return = channel.status();
+        CHECK(!at_return.replaying && at_return.state == ChannelState::Active);
+        // Une rafale pareille peut aussi faire perdre des trames, ce qui arrête le rejeu avant nous.
+        CHECK(at_return.stop_reason == StopReason::EmergencyStop ||
+              at_return.stop_reason == StopReason::BusError);
+        CHECK(at_return.sent > 0 && at_return.sent < at_return.total);
+        // Tout ce que voit le bus était parti au retour de l'arrêt, rien de plus.
+        const auto observed = node.read().size();
+        if (observed != at_return.sent)
+            std::fprintf(stderr, "observées %zu, émises %zu\n", observed, at_return.sent);
+        CHECK(observed == at_return.sent);
+        CHECK(channel.status().sent == at_return.sent);
+        CHECK_THROWS(channel.start(at_return.loaded_trace, {}));  // il faut réarmer
     }
+    // Rythme soutenu mais réaliste : 10 000 trames par seconde, et le motif est bien l'arrêt.
+    arm(channel);
+    CHECK(start(channel, make_trace(20'000, 100us)).empty());
+    CHECK(wait_for(channel, [](auto& s) { return s.sent > 500; }));
+    channel.emergency_stop();
+    CHECK(channel.status().stop_reason == StopReason::EmergencyStop);
 }
 
 void test_close_while_replaying() {
@@ -247,7 +303,7 @@ void test_close_while_replaying() {
 
 void test_link_loss() {
     Channel channel("vcan0", 0, quick);
-    const Node node("vcan0");
+    Node node("vcan0");
     std::this_thread::sleep_for(310ms);
     arm(channel);
     CHECK(start(channel, make_trace(5000, 1ms)).empty());
@@ -261,12 +317,13 @@ void test_link_loss() {
     CHECK(!captured.empty());
     const auto delay = captured.empty() ? 0 : captured.back().t_ns - last_sign;
     CHECK(delay > 200'000'000 && delay < 310'000'000);
-    (void)node.read();
-    CHECK(node.read(20ms).empty());
+    CHECK(node.read(20ms).size() == channel.status().sent);
 
     // Armé sans rejeu : désarmé aussi. Un signe de vie tardif ne réarme pas.
     arm(channel);
     std::this_thread::sleep_for(350ms);
+    CHECK(channel.status().state == ChannelState::Active);
+    CHECK(channel.status().stop_reason == StopReason::LinkLost);
     channel.link_alive();
     CHECK(channel.status().state == ChannelState::Active);
 
@@ -280,11 +337,11 @@ void test_link_loss() {
 
 void test_too_late() {
     Channel channel("vcan0", 0, {5s, 300ms, 200ms});
-    const Node node("vcan0");
+    Node node("vcan0");
     std::this_thread::sleep_for(310ms);
     arm(channel);
     CHECK(start(channel, make_trace(2000, 1ms)).empty());
-    std::this_thread::sleep_for(50ms);
+    CHECK(wait_for(channel, [](auto& status) { return status.sent > 50; }));
     // Le programme est gelé 400 ms : il ne doit pas rattraper son retard en rafale.
     const auto self = ::getpid();
     const auto child = ::fork();
@@ -311,7 +368,13 @@ void test_interface_down() {
     CHECK(channel.status().stop_reason == StopReason::BusError);
     CHECK(channel.status().state == ChannelState::Active);
     CHECK(!channel.status().error.empty());
+    // Le temps passé interface coupée ne compte pas comme de l'écoute.
+    std::this_thread::sleep_for(400ms);
     CHECK(std::system("ip link set vcan1 up") == 0);
+    arm(channel);
+    CHECK_THROWS(channel.start(channel.status().loaded_trace, {}));
+    CHECK(!wait_for(channel, [](auto&) { return false; }, 400ms));
+    CHECK(channel.start(channel.status().loaded_trace, {}).empty());
 }
 
 }  // namespace
@@ -321,6 +384,7 @@ int main() {
     test_load_rejects();
     test_content_timing_and_end();
     test_conflict();
+    test_conflict_pending_at_start();
     test_emergency_stop();
     test_close_while_replaying();
     test_link_loss();
