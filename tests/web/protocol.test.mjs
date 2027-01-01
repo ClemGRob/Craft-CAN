@@ -91,6 +91,16 @@ test('importe, décode, modifie et recalcule', async () => {
   // Réduction : le maximum reste visible, et l'intervalle demandé est respecté.
   const few = await c.request('series', { trace: trace.trace, key: motion, signal: 'BeltSpeed', points: 20 });
   assert.ok(few.x.length <= 20 && Math.max(...few.y) === top);
+  // Chaque intervalle garde son minimum et son maximum, dans l'ordre du temps.
+  const buckets = 10, n = before.y.length;
+  for (let b = 0; b < buckets; b++) {
+    const from = Math.floor(n * b / buckets), to = Math.floor(n * (b + 1) / buckets);
+    const values = Array.from(before.y.subarray(from, to));
+    const kept = Array.from(few.x.keys())
+      .filter(i => few.x[i] >= before.x[from] && few.x[i] <= before.x[to - 1]).map(i => few.y[i]);
+    assert.deepEqual([Math.min(...kept), Math.max(...kept)], [Math.min(...values), Math.max(...values)]);
+  }
+  for (let i = 1; i < few.x.length; i++) assert.ok(few.x[i] > few.x[i - 1]);
   const part = await c.request('series', { trace: trace.trace, key: motion, signal: 'BeltSpeed', points: 1000, from: 2, to: 3 });
   assert.ok(part.x.length > 45 && part.x[0] >= 2 && part.x.at(-1) <= 3);
 
@@ -108,6 +118,20 @@ test('importe, décode, modifie et recalcule', async () => {
   await c.close();
 });
 
+test('refuse un bloc envoyé sans attendre et n\'en garde rien', async () => {
+  const c = await Client.open(server.port);
+  const bytes = data('convoyeur.asc');
+  const failed = c.request('upload', { kind: 'trace', name: 'rafale.asc', size: bytes.length });
+  await c.until(m => m.event === 'upload');
+  for (let i = 0; i < 50; i++) c.ws.send(bytes.subarray(i * 100, (i + 1) * 100));
+  await assert.rejects(failed, /bloc inattendu/);
+  // Un nouvel import sur la même connexion n'est pas perturbé par l'ancien.
+  const again = await c.upload('trace', 'seconde.asc', bytes, 5000);
+  assert.equal(again.rejected_lines, 0);
+  await c.close();
+  assert.ok(!readdirSync(join(server.data, 'traces')).includes('rafale.asc'));
+});
+
 test('résiste aux commandes et aux fichiers invalides', async () => {
   const c = await Client.open(server.port);
   for (const text of ['', '[', '[]', '{}', '{"cmd":1}', '{"cmd":"state"}', '{"cmd":"state","id":-1}'])
@@ -120,7 +144,7 @@ test('résiste aux commandes et aux fichiers invalides', async () => {
   await assert.rejects(c.upload('dbc', 'x.dbc', Buffer.from('BO_ 1')), /DBC/);
   await assert.rejects(c.upload('trace', 'x.asc', new Uint8Array(0)), /vide/);
   const files = readdirSync(join(server.data, 'traces'));
-  assert.deepEqual(files, ['_convoyeur.asc']);  // rien ne reste d'un import raté
+  assert.deepEqual(files, ['_convoyeur.asc', 'seconde.asc']);  // rien ne reste d'un import raté
   assert.ok((await c.request('state')).dbc);    // un DBC invalide ne remplace pas le précédent
   await c.close();
 });

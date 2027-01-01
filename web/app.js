@@ -73,6 +73,9 @@ function renderTraces() {
 
 async function selectTrace(item) {
   const version = ++generation;
+  // Passer d'une trace à sa variante garde le message, les signaux tracés et le choix du rejeu.
+  const kept = message && { id: keyId(message.key), signals: [...plotted] };
+  if (!replay.has(item.trace)) replay.set(item.trace, new Map(replay.get(currentTrace())));
   trace = item;
   messages = [];
   message = null;
@@ -91,9 +94,13 @@ async function selectTrace(item) {
     const result = await connection.request('messages', { trace: item.trace });
     if (version !== generation) return;
     messages = result;
-    if (!replay.has(item.trace)) replay.set(item.trace, new Map());
-    renderMessages();
-    if (messages.length) selectMessage(messages[0]);
+    const present = new Set(messages.map(entry => keyId(entry.key)));
+    for (const id of replay.get(item.trace).keys()) if (!present.has(id)) replay.get(item.trace).delete(id);
+    const same = messages.find(entry => keyId(entry.key) === kept?.id);
+    if (same) selectMessage(same, kept.signals);
+    else if (messages.length) selectMessage(messages[0]);
+    else renderMessages();
+    announceTrace();
   } catch (reason) { if (version === generation) error(reason); }
 }
 
@@ -123,13 +130,13 @@ function renderMessages() {
     button.addEventListener('click', () => selectMessage(item));
     idCell.append(button);
     row.append(idCell);
-    for (const value of [`${item.key.extended ? 29 : 11} bits${item.fd ? ' FD' : ''}`, item.name || '—', item.transmitter || '—', item.count, item.period_ms == null ? '—' : item.period_ms.toFixed(2)]) row.append(element('td', String(value)));
+    for (const value of [`${item.key.extended ? 29 : 11} bits${item.fd ? ' FD' : ''}`, item.name || '—', item.transmitter || '—', item.count, item.period_ms == null ? '—' : item.period_ms.toFixed(1)]) row.append(element('td', String(value)));
     $('message-list').append(row);
   }
 }
-function selectMessage(item) {
+function selectMessage(item, signals = []) {
   message = item;
-  plotted = new Set();
+  plotted = new Set(signals.filter(name => item.signals.some(signal => signal.name === name)));
   interval = null;
   renderMessages();
   renderMessage();
@@ -145,6 +152,7 @@ function renderMessage() {
       const check = document.createElement('input');
       check.type = 'checkbox';
       check.id = `signal-${message.signals.indexOf(signal)}`;
+      check.checked = plotted.has(signal.name);
       label.append(check, element('span', ` ${signal.name}${signal.unit ? ` (${signal.unit})` : ''}`));
       if (signal.comment) label.append(element('span', ` — ${signal.comment}`, 'hint'));
       check.addEventListener('change', () => {

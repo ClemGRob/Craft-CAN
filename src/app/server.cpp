@@ -23,7 +23,7 @@ using Error = beast::error_code;
 using Request = http::request<http::string_body>;
 using Response = http::response<http::string_body>;
 
-constexpr std::size_t max_message = 4 * 1024 * 1024;
+constexpr std::size_t max_message = 1024 * 1024;  // taille maximale d'un bloc d'import
 constexpr std::size_t max_queue = 1000;
 
 std::string_view view(beast::string_view s) { return {s.data(), s.size()}; }
