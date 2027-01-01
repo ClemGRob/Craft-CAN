@@ -32,6 +32,13 @@ public:
     // Attend une trame au plus `timeout`, puis ajoute à `out` toutes celles disponibles.
     void receive(std::vector<Frame>& out, std::chrono::milliseconds timeout);
 
+    // Émet sans attendre. Renvoie false si la file d'émission est pleine : rien n'est parti.
+    // Lève std::system_error pour toute autre erreur. Seul Channel doit appeler cette fonction.
+    bool send(const Frame& frame);
+
+    bool is_virtual() const;
+    bool supports_fd() const;
+
     // Trames perdues par le noyau parce que le programme lisait trop lentement.
     std::uint64_t lost_frames() const;
 

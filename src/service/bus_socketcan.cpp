@@ -5,6 +5,7 @@
 #include <net/if.h>
 #include <net/if_arp.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -117,6 +118,7 @@ struct Bus::Impl {
     std::uint8_t channel;
     std::string name;
     std::atomic<std::uint64_t> lost{0};
+    bool is_virtual = false;
 
     Impl(const std::string& interface, std::uint8_t ch)
         : sock(::socket(PF_CAN, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, CAN_RAW), "socket CAN"),
@@ -129,6 +131,8 @@ struct Bus::Impl {
         if (address.can_ifindex == 0) fail("interface " + interface);
 
         enable(sock.fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, "CAN FD");
+        // Nos trames nous reviennent, marquées MSG_CONFIRM : on les distingue de celles des autres.
+        enable(sock.fd, SOL_CAN_RAW, CAN_RAW_RECV_OWN_MSGS, "réception de nos trames");
         enable(sock.fd, SOL_SOCKET, SO_TIMESTAMPNS, "horodatage");
         enable(sock.fd, SOL_SOCKET, SO_RXQ_OVFL, "comptage des pertes");
         // Le noyau limite cette valeur à net.core.rmem_max : l'échec n'est pas bloquant.
@@ -139,6 +143,8 @@ struct Bus::Impl {
             fail("trames d'erreur");
         if (::bind(sock.fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0)
             fail("interface " + interface);
+        for (const auto& i : list_interfaces())
+            if (i.name == interface) is_virtual = i.is_virtual;
     }
 
     // Renvoie false quand il n'y a plus rien à lire.
@@ -174,6 +180,7 @@ struct Bus::Impl {
                 lost = dropped;
             }
         }
+        if (message.msg_flags & MSG_CONFIRM) frame.flags |= Frame::Tx;
         if (raw.can_id & CAN_ERR_FLAG) {
             frame.flags |= Frame::Error;
             frame.id = raw.can_id & CAN_ERR_MASK;
@@ -208,6 +215,29 @@ void Bus::receive(std::vector<Frame>& out, std::chrono::milliseconds timeout) {
     // Borne la durée d'un appel quand le bus émet plus vite que la lecture.
     for (int i = 0; i < 4096 && impl_->read_one(out); ++i) {
     }
+}
+
+bool Bus::send(const Frame& frame) {
+    canfd_frame raw{};
+    raw.can_id = frame.id;
+    if (frame.has(Frame::Extended)) raw.can_id |= CAN_EFF_FLAG;
+    if (frame.has(Frame::Remote)) raw.can_id |= CAN_RTR_FLAG;
+    raw.len = frame.len;
+    if (frame.has(Frame::Brs)) raw.flags |= CANFD_BRS;
+    if (frame.has(Frame::Esi)) raw.flags |= CANFD_ESI;
+    std::copy_n(frame.data.begin(), frame.len, raw.data);
+    const std::size_t size = frame.has(Frame::Fd) ? CANFD_MTU : CAN_MTU;
+    if (::send(impl_->sock.fd, &raw, size, MSG_DONTWAIT) == static_cast<ssize_t>(size)) return true;
+    if (errno == ENOBUFS || errno == EAGAIN || errno == EINTR) return false;
+    fail("émission sur " + impl_->name);
+}
+
+bool Bus::is_virtual() const { return impl_->is_virtual; }
+
+bool Bus::supports_fd() const {
+    ifreq request{};
+    impl_->name.copy(request.ifr_name, IFNAMSIZ - 1);
+    return ::ioctl(impl_->sock.fd, SIOCGIFMTU, &request) == 0 && request.ifr_mtu == CANFD_MTU;
 }
 
 std::uint64_t Bus::lost_frames() const { return impl_->lost; }

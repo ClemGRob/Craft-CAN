@@ -14,8 +14,9 @@ function(craftcan_vcan_test name library)
   target_link_libraries(${name} PRIVATE ${library})
   add_test(NAME ${name}
     COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/vcan/with_vcan.sh $<TARGET_FILE:${name}>)
-  set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 LABELS vcan)
+  set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 LABELS vcan TIMEOUT 120)
 endfunction()
 
 craftcan_unit_test(test_dbc craftcan_analysis)
 craftcan_vcan_test(test_capture craftcan_service)
+craftcan_vcan_test(test_replay craftcan_service)

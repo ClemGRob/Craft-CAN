@@ -43,7 +43,7 @@ target_compile_options(craftcan_options INTERFACE -Wall -Wextra -Wpedantic -Wsha
 target_include_directories(craftcan_options INTERFACE src)
 
 # Service : accès au bus. Il ne dépend pas de l'analyse et ne connaît donc aucun signal.
-add_library(craftcan_service STATIC src/service/bus_socketcan.cpp)
+add_library(craftcan_service STATIC src/service/bus_socketcan.cpp src/service/channel.cpp)
 target_link_libraries(craftcan_service PUBLIC craftcan_options Threads::Threads)
 
 # Analyse : décodage et préparation, côté PC.
