@@ -45,3 +45,13 @@ jobs:
             { echo "### Tests ignorés"; echo '```'; grep Skipped tests.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
             echo "::warning title=Tests ignorés::$(grep -c '\*\*\*Skipped' tests.log) test(s) non exécuté(s), voir le résumé."
           fi
+
+  fuzz:
+    name: Fuzzing court des parseurs
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build-fuzz -DCRAFTCAN_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++
+      - run: cmake --build build-fuzz
+      - run: build-fuzz/fuzz_trace_file -max_total_time=60 tests/fuzz/corpus
