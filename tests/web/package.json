@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "description": "Outil de test seulement : Craft CAN n'en a pas besoin pour fonctionner.",
+  "type": "module",
+  "devDependencies": { "playwright-core": "1.49.1" }
+}

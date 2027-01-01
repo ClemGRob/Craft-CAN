@@ -22,3 +22,20 @@ craftcan_unit_test(test_edit craftcan_analysis)
 craftcan_unit_test(test_trace_file craftcan_service)
 craftcan_vcan_test(test_capture craftcan_service)
 craftcan_vcan_test(test_replay craftcan_service)
+
+# Protocole complet, à travers le vrai serveur.
+find_program(NODE node)
+if(NODE)
+  add_test(NAME test_protocol COMMAND ${NODE} --test
+    ${CMAKE_CURRENT_SOURCE_DIR}/web/protocol.test.mjs)
+  set_tests_properties(test_protocol PROPERTIES
+    ENVIRONMENT "CRAFT_CAN=$<TARGET_FILE:craft-can>" TIMEOUT 120)
+
+  # Rejeu à travers le protocole, puis parcours complet dans un navigateur.
+  foreach(name replay browser)
+    add_test(NAME test_${name}_web COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/vcan/with_vcan.sh
+      ${NODE} ${CMAKE_CURRENT_SOURCE_DIR}/web/${name}.test.mjs)
+    set_tests_properties(test_${name}_web PROPERTIES SKIP_RETURN_CODE 77 LABELS vcan
+      ENVIRONMENT "CRAFT_CAN=$<TARGET_FILE:craft-can>" TIMEOUT 120)
+  endforeach()
+endif()
