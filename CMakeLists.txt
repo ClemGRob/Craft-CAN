@@ -48,6 +48,11 @@ target_include_directories(dbcppp SYSTEM PUBLIC ${dbcppp_SOURCE_DIR}/include)
 target_link_libraries(dbcppp PUBLIC Boost::headers)
 target_compile_options(dbcppp PRIVATE -w)
 
+FetchContent_Declare(nlohmann_json
+  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+  URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d)
+FetchContent_MakeAvailable(nlohmann_json)
+
 add_library(craftcan_options INTERFACE)
 target_compile_options(craftcan_options INTERFACE -Wall -Wextra -Wpedantic -Wshadow
   $<$<BOOL:${CRAFTCAN_WERROR}>:-Werror>)
@@ -60,6 +65,21 @@ target_link_libraries(craftcan_service PUBLIC craftcan_options Threads::Threads)
 # Analyse : décodage et préparation, côté PC.
 add_library(craftcan_analysis STATIC src/analysis/dbc.cpp src/analysis/edit.cpp)
 target_link_libraries(craftcan_analysis PUBLIC craftcan_options PRIVATE dbcppp)
+
+# Interface web, intégrée à l'exécutable.
+file(GLOB_RECURSE WEB_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}/web CONFIGURE_DEPENDS web/*)
+list(TRANSFORM WEB_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/web/ OUTPUT_VARIABLE WEB_PATHS)
+string(REPLACE ";" "," WEB_LIST "${WEB_FILES}")
+add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/assets.cpp
+  COMMAND ${CMAKE_COMMAND} -DOUT=${CMAKE_BINARY_DIR}/assets.cpp -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/web
+          -DFILES=${WEB_LIST} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed.cmake
+  DEPENDS ${WEB_PATHS} cmake/embed.cmake VERBATIM)
+
+add_executable(craft-can src/app/main.cpp src/app/server.cpp src/app/session.cpp
+  ${CMAKE_BINARY_DIR}/assets.cpp)
+target_link_libraries(craft-can PRIVATE craftcan_service craftcan_analysis Boost::headers
+  nlohmann_json::nlohmann_json)
+install(TARGETS craft-can)
 
 include(CTest)
 if(BUILD_TESTING)

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'">
+  <title>Craft CAN</title>
+  <link rel="stylesheet" href="vendor/uplot.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="vendor/uplot.js" defer></script>
+  <script src="app.js" type="module"></script>
+</head>
+<body>
+  <header>
+    <strong>Craft CAN</strong>
+    <span id="connection-status" role="status">Connexion…</span>
+    <button id="retry-connection" hidden>Réessayer</button>
+    <label>Trace (.asc, .log)<input id="trace-file" type="file" accept=".asc,.log"></label>
+    <label>DBC (.dbc)<input id="dbc-file" type="file" accept=".dbc"></label>
+    <div><progress id="upload-progress" max="100" value="0" aria-label="Progression du transfert"></progress><span id="upload-status" role="status"></span></div>
+    <div id="emission-bar"></div>
+  </header>
+  <p id="error" role="alert"></p>
+  <main>
+    <aside aria-label="Traces et messages">
+      <h1>Traces</h1>
+      <div id="trace-list"></div>
+      <p id="trace-details"></p>
+      <p id="dbc-details"></p>
+      <h2>Messages</h2>
+      <label for="message-filter">Filtrer les messages</label>
+      <input id="message-filter" type="search" placeholder="ID, nom, émetteur, canal…">
+      <div class="table-scroll"><table><thead><tr><th>Rejeu</th><th>ID / canal</th><th>Type</th><th>Nom</th><th>Émetteur</th><th>Nombre</th><th>ms</th></tr></thead><tbody id="message-list"></tbody></table></div>
+    </aside>
+    <section aria-label="Signaux et graphique">
+      <h2 id="message-title">Choisir un message</h2>
+      <div id="signal-list"></div>
+      <div class="graph-toolbar"><span>Zoom : glisser sur le graphe ; double-clic : tout afficher.</span><button id="reset-zoom">Tout afficher</button></div>
+      <p id="graph-status" role="status">Choisir des signaux à tracer.</p>
+      <div id="graph"></div>
+    </section>
+    <aside aria-label="Préparation de variante">
+      <h2>Règles du message</h2>
+      <div id="rule-editor"></div>
+      <label for="variant-name">Nom de la variante</label><input id="variant-name" value="Variante">
+      <div class="actions"><button id="verify-rules">Vérifier sur la trace d’origine</button><button id="prepare-variant">Créer la variante</button><button id="force-variant" hidden>Créer quand même</button></div>
+      <div id="check-results" role="status"></div>
+      <section id="emission"></section>
+    </aside>
+  </main>
+</body>
+</html>
