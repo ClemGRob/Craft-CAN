@@ -121,8 +121,9 @@ test('importe, décode, modifie et recalcule', async () => {
 test('refuse un bloc envoyé sans attendre et n\'en garde rien', async () => {
   const c = await Client.open(server.port);
   const bytes = data('convoyeur.asc');
-  const failed = c.request('upload', { kind: 'trace', name: 'rafale.asc', size: bytes.length });
+  const failed = c.request('upload', { kind: 'trace', name: 'rafale.asc', size: 4950 });
   await c.until(m => m.event === 'upload');
+  // Le dernier bloc dépasse la taille annoncée, si le service a pu suivre jusque-là.
   for (let i = 0; i < 50; i++) c.ws.send(bytes.subarray(i * 100, (i + 1) * 100));
   await assert.rejects(failed, /bloc inattendu/);
   // Un nouvel import sur la même connexion n'est pas perturbé par l'ancien.
