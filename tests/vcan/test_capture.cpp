@@ -69,6 +69,20 @@ int main() {
         CHECK(frames[0].t_ns <= frames[1].t_ns + 1'000'000);
     }
 
+    // L'heure est celle de l'arrivée, pas celle de la lecture.
+    frames.clear();
+    CHECK(::write(sender, &classic, sizeof classic) == sizeof classic);
+    ::usleep(60'000);
+    CHECK(::write(sender, &classic, sizeof classic) == sizeof classic);
+    ::usleep(60'000);
+    bus.receive(frames, 100ms);
+    CHECK(frames.size() == 2);
+    if (frames.size() == 2) {
+        const auto gap = frames[1].t_ns - frames[0].t_ns;
+        CHECK(gap > 55'000'000 && gap < 100'000'000);
+        CHECK(monotonic_ns() - frames[1].t_ns > 55'000'000);
+    }
+
     frames.clear();
     bus.receive(frames, 0ms);
     CHECK(frames.empty());
@@ -81,9 +95,7 @@ int main() {
         bus.receive(frames, 50ms);
         if (frames.size() == count) break;
     }
-    CHECK(::write(sender, &classic, sizeof classic) == sizeof classic);  // porte le compteur à jour
-    bus.receive(frames, 100ms);
-    CHECK(frames.size() + bus.lost_frames() == 200'001);
+    CHECK(frames.size() + bus.lost_frames() == 200'000);
     CHECK(bus.lost_frames() > 0);
 
     ::close(sender);

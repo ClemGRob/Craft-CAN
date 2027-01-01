@@ -2,9 +2,10 @@
 
 #include <dbcppp/Network.h>
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
-#include <regex>
+#include <cstring>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -46,20 +47,38 @@ std::string latin1_to_utf8(std::string_view text) {
 }
 
 // dbcppp a un comportement indéfini si un signal a une taille absurde. On la contrôle avant lui.
+// Seule la position d'un signal s'écrit « nombre | nombre @ » hors d'une chaîne.
 void reject_impossible_signals(const std::string& text) {
-    static const std::regex layout(R"(^\s*SG_\s[^:]*:\s*(\d+)\s*\|\s*(\d+)\s*@)");
-    std::istringstream lines(text);
-    std::string line;
-    for (int number = 1; std::getline(lines, line); ++number) {
-        std::smatch match;
-        // Limite la longueur examinée : std::regex est récursif.
-        const std::string head = line.substr(0, 400);
-        if (!std::regex_search(head, match, layout)) continue;
-        const auto value = [&](int i) {
-            return match[i].length() > 6 ? 999'999UL : std::stoul(match[i].str());
+    const auto is_space = [](char c) { return c == ' ' || (c >= '\t' && c <= '\r'); };
+    const auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
+    bool quoted = false;
+    int line = 1;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\n') ++line;
+        if (text[i] == '"' && (i == 0 || text[i - 1] != '\\')) quoted = !quoted;
+        if (quoted || text[i] != '|') continue;
+
+        std::size_t end = i;  // nombre de gauche
+        while (end > 0 && is_space(text[end - 1])) --end;
+        std::size_t begin = end;
+        while (begin > 0 && is_digit(text[begin - 1])) --begin;
+        const std::string start = text.substr(begin, end - begin);
+        begin = i + 1;  // nombre de droite
+        while (begin < text.size() && is_space(text[begin])) ++begin;
+        end = begin;
+        while (end < text.size() && (is_digit(text[end]) || std::strchr("+-.eE", text[end]))) ++end;
+        const std::string size = text.substr(begin, end - begin);
+        while (end < text.size() && is_space(text[end])) ++end;
+        if (end < text.size() && text[end] == ']') continue;  // « [minimum | maximum] »
+
+        // Tout le reste est refusé, y compris un commentaire glissé au milieu.
+        const auto value = [&](const std::string& digits) {
+            return digits.empty() || digits.size() > 5 || !std::ranges::all_of(digits, is_digit)
+                       ? 99'999
+                       : std::stoi(digits);
         };
-        if (value(1) > 65'535 || value(2) < 1 || value(2) > 64)
-            throw std::runtime_error("DBC ligne " + std::to_string(number) +
+        if (value(start) > 511 || value(size) < 1 || value(size) > 64)
+            throw std::runtime_error("DBC ligne " + std::to_string(line) +
                                      " : position ou taille de signal impossible");
     }
 }
