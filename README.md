@@ -2,7 +2,25 @@
 
 Craft CAN est un outil libre pour capturer, décoder, modifier et rejouer des trames CAN et CAN FD.
 
-> **État du projet :** en conception. Aucune fonction n'est encore disponible. Ce document décrit ce que l'outil doit faire.
+> **État du projet :** V1 en cours. L'import d'une trace, le décodage, la modification et le rejeu sur un bus virtuel fonctionnent. Ce document décrit aussi ce qui reste à faire, suivi dans les [issues](https://github.com/ClemGRob/Craft-CAN/issues).
+
+## Essayer
+
+```sh
+sudo apt install g++ cmake ninja-build libboost-dev
+cmake -S . -B build -G Ninja && cmake --build build
+./build/craft-can
+```
+
+Ouvrez ensuite <http://localhost:8640>. Pour un premier essai sans matériel, utilisez `tests/data/convoyeur.asc` et `tests/data/convoyeur.dbc`, qui sont fictifs, avec un bus virtuel :
+
+```sh
+sudo modprobe vcan
+sudo ip link add vcan0 type vcan
+sudo ip link set vcan0 up
+```
+
+Pour l'instant, l'émission est refusée sur toute interface qui n'est pas un `vcan`. Voir [docs/developpement.md](docs/developpement.md) pour les tests.
 
 ## À quoi ça sert
 
