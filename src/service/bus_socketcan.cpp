@@ -2,6 +2,7 @@
 #include <linux/can/error.h>
 #include <linux/can/raw.h>
 #include <linux/rtnetlink.h>
+#include <linux/sock_diag.h>
 #include <net/if.h>
 #include <net/if_arp.h>
 #include <poll.h>
@@ -10,9 +11,9 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cerrno>
 #include <cstring>
+#include <stdexcept>
 #include <string_view>
 #include <system_error>
 
@@ -46,15 +47,6 @@ std::int64_t clock_ns(clockid_t clock) {
     return t.tv_sec * 1'000'000'000LL + t.tv_nsec;
 }
 
-// Le noyau horodate avec la date, qui peut sauter. On mesure l'âge de la trame, puis on le
-// retranche de l'horloge monotone. Un âge absurde trahit un saut de la date : on l'ignore.
-std::int64_t to_monotonic(const timespec& realtime) {
-    const auto age =
-        clock_ns(CLOCK_REALTIME) - (realtime.tv_sec * 1'000'000'000LL + realtime.tv_nsec);
-    const auto now = monotonic_ns();
-    return age >= 0 && age < 10'000'000'000LL ? now - age : now;
-}
-
 Interface parse_link(const nlmsghdr* header, bool& is_can) {
     Interface result;
     const auto* info = static_cast<const ifinfomsg*>(NLMSG_DATA(header));
@@ -81,7 +73,8 @@ Interface parse_link(const nlmsghdr* header, bool& is_can) {
 
 }  // namespace
 
-std::vector<Interface> list_interfaces() {
+// Renvoie false si la liste a changé pendant la lecture : il faut recommencer.
+static bool read_interfaces(std::vector<Interface>& result) {
     const Socket sock(::socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE), "netlink");
     struct {
         nlmsghdr header;
@@ -92,7 +85,6 @@ std::vector<Interface> list_interfaces() {
     request.header.nlmsg_flags = NLM_F_REQUEST | NLM_F_DUMP;
     if (::send(sock.fd, &request, sizeof request, 0) < 0) fail("netlink");
 
-    std::vector<Interface> result;
     alignas(nlmsghdr) char buffer[32768];
     for (;;) {
         const auto received = ::recv(sock.fd, buffer, sizeof buffer, 0);
@@ -100,7 +92,8 @@ std::vector<Interface> list_interfaces() {
         auto size = static_cast<unsigned>(received);
         for (auto* h = reinterpret_cast<const nlmsghdr*>(buffer); NLMSG_OK(h, size);
              h = NLMSG_NEXT(h, size)) {
-            if (h->nlmsg_type == NLMSG_DONE) return result;
+            if (h->nlmsg_flags & NLM_F_DUMP_INTR) return false;
+            if (h->nlmsg_type == NLMSG_DONE) return true;
             if (h->nlmsg_type == NLMSG_ERROR) {
                 errno = -static_cast<const nlmsgerr*>(NLMSG_DATA(h))->error;
                 fail("netlink");
@@ -112,11 +105,19 @@ std::vector<Interface> list_interfaces() {
     }
 }
 
+std::vector<Interface> list_interfaces() {
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        std::vector<Interface> result;
+        if (read_interfaces(result)) return result;
+    }
+    throw std::runtime_error("la liste des interfaces change sans cesse");
+}
+
 struct Bus::Impl {
     Socket sock;
     std::uint8_t channel;
     std::string name;
-    std::atomic<std::uint64_t> lost{0};
+    std::int64_t last_t_ns = monotonic_ns();
 
     Impl(const std::string& interface, std::uint8_t ch)
         : sock(::socket(PF_CAN, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, CAN_RAW), "socket CAN"),
@@ -130,7 +131,6 @@ struct Bus::Impl {
 
         enable(sock.fd, SOL_CAN_RAW, CAN_RAW_FD_FRAMES, "CAN FD");
         enable(sock.fd, SOL_SOCKET, SO_TIMESTAMPNS, "horodatage");
-        enable(sock.fd, SOL_SOCKET, SO_RXQ_OVFL, "comptage des pertes");
         // Le noyau limite cette valeur à net.core.rmem_max : l'échec n'est pas bloquant.
         const int buffer = 8 * 1024 * 1024;
         ::setsockopt(sock.fd, SOL_SOCKET, SO_RCVBUF, &buffer, sizeof buffer);
@@ -139,6 +139,15 @@ struct Bus::Impl {
             fail("trames d'erreur");
         if (::bind(sock.fd, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0)
             fail("interface " + interface);
+    }
+
+    // Le noyau horodate avec la date, qui peut sauter. On mesure l'âge de la trame, puis on le
+    // retranche de l'horloge monotone. Le résultat reste entre la trame précédente et maintenant.
+    std::int64_t to_monotonic(const timespec& stamp) {
+        const auto age =
+            clock_ns(CLOCK_REALTIME) - (stamp.tv_sec * 1'000'000'000LL + stamp.tv_nsec);
+        const auto now = monotonic_ns();
+        return last_t_ns = std::clamp<std::int64_t>(now - age, last_t_ns, now);
     }
 
     // Renvoie false quand il n'y a plus rien à lire.
@@ -163,16 +172,10 @@ struct Bus::Impl {
         frame.channel = channel;
         frame.t_ns = monotonic_ns();
         for (auto* c = CMSG_FIRSTHDR(&message); c != nullptr; c = CMSG_NXTHDR(&message, c)) {
-            if (c->cmsg_level != SOL_SOCKET) continue;
-            if (c->cmsg_type == SCM_TIMESTAMPNS) {
-                timespec stamp;
-                std::memcpy(&stamp, CMSG_DATA(c), sizeof stamp);
-                frame.t_ns = to_monotonic(stamp);
-            } else if (c->cmsg_type == SO_RXQ_OVFL) {
-                std::uint32_t dropped;
-                std::memcpy(&dropped, CMSG_DATA(c), sizeof dropped);
-                lost = dropped;
-            }
+            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_TIMESTAMPNS) continue;
+            timespec stamp;
+            std::memcpy(&stamp, CMSG_DATA(c), sizeof stamp);
+            frame.t_ns = to_monotonic(stamp);
         }
         if (raw.can_id & CAN_ERR_FLAG) {
             frame.flags |= Frame::Error;
@@ -210,6 +213,13 @@ void Bus::receive(std::vector<Frame>& out, std::chrono::milliseconds timeout) {
     }
 }
 
-std::uint64_t Bus::lost_frames() const { return impl_->lost; }
+std::uint64_t Bus::lost_frames() const {
+    // Lu sur la socket et non avec les trames, sinon les pertes en fin de rafale restent invisibles.
+    std::uint32_t info[SK_MEMINFO_VARS]{};
+    socklen_t size = sizeof info;
+    if (::getsockopt(impl_->sock.fd, SOL_SOCKET, SO_MEMINFO, info, &size) != 0)
+        fail("comptage des pertes");
+    return info[SK_MEMINFO_DROPS];
+}
 
 }  // namespace craftcan
