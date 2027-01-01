@@ -176,6 +176,7 @@ struct Session::Upload {
     bool is_dbc = false;
     std::uint64_t size = 0;
     std::uint64_t received = 0;
+    bool writing = false;  // un bloc attend son écriture : le client doit patienter
     std::string text;    // DBC, gardé en mémoire
     fs::path path;       // trace
     std::ofstream file;  // utilisé seulement dans le fil d'analyse
@@ -348,7 +349,10 @@ Session::Session(asio::io_context& io, fs::path data_directory, ChannelOptions c
     analysis_->directory = std::move(data_directory) / "traces";
 }
 
-Session::~Session() { worker_.join(); }
+Session::~Session() {
+    cancel_upload();
+    worker_.join();
+}
 
 void Session::connected() { ++client_; }
 
@@ -546,23 +550,29 @@ void Session::on_binary(std::string_view chunk) {
     if (channel_) channel_->link_alive();
     const auto upload = upload_;
     if (!upload) return;
-    if (chunk.empty() || chunk.size() > upload->size - upload->received) {
-        fail(upload->id, "import interrompu : taille inattendue");
+    if (upload->writing || chunk.empty() || chunk.size() > upload->size - upload->received) {
+        fail(upload->id, "import interrompu : bloc inattendu");
         return cancel_upload();
     }
     upload->received += chunk.size();
+    upload->writing = true;
     const bool last = upload->received == upload->size;
     if (last) upload_ = nullptr;
     // Le bloc suivant n'est demandé qu'une fois celui-ci écrit : la mémoire reste bornée.
-    asio::post(worker_, [this, upload, last, client = client_, data = std::string(chunk),
-                         received = upload->received] {
-        bool written = true;
-        if (upload->is_dbc) upload->text += data;
-        else written = static_cast<bool>(upload->file.write(data.data(), static_cast<std::streamsize>(data.size())));
-        if (written && last) return;
-        asio::post(io_, [this, upload, client, received, written] {
-            if (client != client_) return;
-            if (written) return send_(json{{"event", "upload"}, {"received", received}}.dump(), false);
+    asio::post(worker_, [this, upload, last, data = std::string(chunk)] {
+        bool written = false;
+        try {
+            if (upload->is_dbc) upload->text += data;
+            else upload->file.write(data.data(), static_cast<std::streamsize>(data.size()));
+            written = upload->is_dbc || upload->file.good();
+        } catch (const std::exception&) {
+        }
+        if (last) return;  // un échec se voit à la fermeture du fichier
+        asio::post(io_, [this, upload, written] {
+            if (upload != upload_) return;  // import annulé entre-temps
+            upload->writing = false;
+            if (written)
+                return send_(json{{"event", "upload"}, {"received", upload->received}}.dump(), false);
             fail(upload->id, "écriture impossible : le disque est peut-être plein");
             cancel_upload();
         });
@@ -570,13 +580,15 @@ void Session::on_binary(std::string_view chunk) {
     if (!last) return;
     run(upload->id, [upload](Analysis& a) -> json {
         if (upload->is_dbc) {
+            if (upload->text.size() != upload->size) throw std::bad_alloc();
             a.dbc = Dbc::parse(std::move(upload->text));
             a.dbc_name = upload->name;
             return a.dbc_json();
         }
-        upload->file.close();
-        if (!upload->file) throw std::runtime_error("écriture impossible : le disque est peut-être plein");
         try {
+            upload->file.close();
+            if (!upload->file)
+                throw std::runtime_error("écriture impossible : le disque est peut-être plein");
             std::ifstream in(upload->path, std::ios::binary);
             Trace trace;
             trace.name = upload->name;
