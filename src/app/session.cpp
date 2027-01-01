@@ -1,6 +1,7 @@
 #include "app/session.hpp"
 
 #include <algorithm>
+#include <array>
 #include <boost/asio/post.hpp>
 #include <cstring>
 #include <fstream>
@@ -318,6 +319,10 @@ void Session::connected() { ++client_; }
 
 void Session::disconnected() {
     ++client_;
+    cancel_upload();
+}
+
+void Session::cancel_upload() {
     if (upload_) asio::post(worker_, [u = upload_] {
         if (u->path.empty()) return;
         u->file.close();
@@ -428,7 +433,7 @@ void Session::on_binary(std::string_view chunk) {
     if (!upload) return;
     if (chunk.empty() || chunk.size() > upload->size - upload->received) {
         fail(upload->id, "import interrompu : taille inattendue");
-        return disconnected();
+        return cancel_upload();
     }
     upload->received += chunk.size();
     const bool last = upload->received == upload->size;
@@ -444,7 +449,7 @@ void Session::on_binary(std::string_view chunk) {
             if (client != client_) return;
             if (written) return send_(json{{"event", "upload"}, {"received", received}}.dump(), false);
             fail(upload->id, "écriture impossible : le disque est peut-être plein");
-            disconnected();
+            cancel_upload();
         });
     });
     if (!last) return;

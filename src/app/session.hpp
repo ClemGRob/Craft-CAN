@@ -49,6 +49,7 @@ private:
     void run(std::uint32_t id, std::function<nlohmann::json(Analysis&)> work);
     void reply(std::uint32_t id, const nlohmann::json& result);
     void fail(std::uint32_t id, const std::string& error);
+    void cancel_upload();
     void begin_upload(std::uint32_t id, const nlohmann::json& request);
 
     boost::asio::io_context& io_;

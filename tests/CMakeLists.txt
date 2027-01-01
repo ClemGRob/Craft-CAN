@@ -21,3 +21,12 @@ craftcan_unit_test(test_dbc craftcan_analysis)
 craftcan_unit_test(test_edit craftcan_analysis)
 craftcan_unit_test(test_trace_file craftcan_service)
 craftcan_vcan_test(test_capture craftcan_service)
+
+# Protocole complet, à travers le vrai serveur.
+find_program(NODE node)
+if(NODE)
+  add_test(NAME test_protocol COMMAND ${NODE} --test
+    ${CMAKE_CURRENT_SOURCE_DIR}/web/protocol.test.mjs)
+  set_tests_properties(test_protocol PROPERTIES
+    ENVIRONMENT "CRAFT_CAN=$<TARGET_FILE:craft-can>" TIMEOUT 120)
+endif()
