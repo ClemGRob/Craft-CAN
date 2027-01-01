@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "x86-64 : compilation et tests", os: ubuntu-22.04, options: "" }
+          - { name: "x86-64 : ASan et UBSan", os: ubuntu-22.04, options: "-DCRAFTCAN_SANITIZE=ON" }
+          - { name: "ARM64 : compilation et tests unitaires", os: ubuntu-22.04-arm, options: "" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dépendances
+        run: sudo apt-get update -q && sudo apt-get install -yq ninja-build libboost-dev
+      - name: Module vcan (facultatif)
+        run: |
+          sudo modprobe vcan 2>/dev/null ||
+            { sudo apt-get install -yq "linux-modules-extra-$(uname -r)" && sudo modprobe vcan; } ||
+            echo "::warning title=vcan indisponible::Les tests sur vcan sont ignorés sur cette machine."
+      - run: cmake -S . -B build -G Ninja -DCRAFTCAN_WERROR=ON ${{ matrix.options }}
+      - run: cmake --build build
+      - name: Tests
+        run: ctest --test-dir build --output-on-failure -j4 | tee tests.log
+        shell: bash
+      - name: Tests ignorés
+        if: always()
+        run: |
+          if grep -q Skipped tests.log; then
+            { echo "### Tests ignorés"; echo '```'; grep Skipped tests.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=Tests ignorés::$(grep -c '\*\*\*Skipped' tests.log) test(s) non exécuté(s), voir le résumé."
+          fi
